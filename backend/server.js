@@ -45,12 +45,15 @@ app.get('/api/health', (req, res) => {
 
 // WebRTC Signaling with Socket.io
 const rooms = new Map(); // Store room information
+const userSockets = new Map(); // Track user to socket mapping
 
 io.on('connection', (socket) => {
   console.log('🔌 New client connected:', socket.id);
 
   // Join a meeting room
   socket.on('join-room', ({ roomId, userId, userName }) => {
+    console.log(`🚪 User ${userName} (${userId}) attempting to join room ${roomId}`);
+    
     socket.join(roomId);
 
     // Initialize room if it doesn't exist
@@ -60,24 +63,41 @@ io.on('connection', (socket) => {
 
     const room = rooms.get(roomId);
 
-    // Check if this user already has a connection in the room (duplicate prevention)
-    let existingSocketId = null;
-    room.forEach((user, socketId) => {
-      if (user.userId === userId && socketId !== socket.id) {
-        existingSocketId = socketId;
+    // CRITICAL: Check if this user already has ANY connection in ANY room
+    const existingSocketId = userSockets.get(userId);
+    
+    if (existingSocketId && existingSocketId !== socket.id) {
+      console.log(`⚠️  User ${userName} (${userId}) already has active connection: ${existingSocketId}`);
+      
+      // Force disconnect the old socket
+      const oldSocket = io.sockets.sockets.get(existingSocketId);
+      if (oldSocket) {
+        console.log(`🔌 Force disconnecting old socket: ${existingSocketId}`);
+        
+        // Notify all rooms the old socket was in
+        oldSocket.rooms.forEach(roomName => {
+          if (roomName !== oldSocket.id) { // Skip the socket's own room
+            oldSocket.to(roomName).emit('user-left', {
+              userId,
+              socketId: existingSocketId,
+              reason: 'duplicate_connection'
+            });
+          }
+        });
+        
+        // Remove from all rooms
+        oldSocket.leaveAll();
+        oldSocket.disconnect(true);
       }
-    });
-
-    // Remove old connection if exists
-    if (existingSocketId) {
-      console.log(`⚠️  Removing duplicate connection for ${userName} (old: ${existingSocketId}, new: ${socket.id})`);
-      room.delete(existingSocketId);
-      socket.to(roomId).emit('user-left', {
-        userId,
-        socketId: existingSocketId
-      });
+      
+      // Clean up old socket from userSockets map
+      userSockets.delete(userId);
     }
 
+    // Add new socket to userSockets map
+    userSockets.set(userId, socket.id);
+    
+    // Add to room
     room.set(socket.id, { userId, userName, socketId: socket.id });
 
     // Get all users in the room except the one joining
@@ -94,18 +114,23 @@ io.on('connection', (socket) => {
     });
 
     console.log(`✅ User ${userName} joined room ${roomId} (${room.size} total users)`);
+    console.log(`📊 Total active users across all rooms: ${userSockets.size}`);
   });
 
   // WebRTC signaling - offer
-  socket.on('offer', ({ offer, to, from }) => {
+  socket.on('offer', ({ offer, to, from, userName, userId }) => {
+    console.log(`📤 Relaying offer from ${userName || socket.id} to socket ${to}`);
     socket.to(to).emit('offer', {
       offer,
-      from
+      from,
+      userName: userName || 'User',
+      userId
     });
   });
 
   // WebRTC signaling - answer
   socket.on('answer', ({ answer, to, from }) => {
+    console.log(`📥 Relaying answer from socket ${from} to socket ${to}`);
     socket.to(to).emit('answer', {
       answer,
       from
@@ -114,6 +139,7 @@ io.on('connection', (socket) => {
 
   // WebRTC signaling - ICE candidate
   socket.on('ice-candidate', ({ candidate, to, from }) => {
+    console.log(`🧊 Relaying ICE candidate from socket ${from} to socket ${to}`);
     socket.to(to).emit('ice-candidate', {
       candidate,
       from
@@ -143,6 +169,14 @@ io.on('connection', (socket) => {
   // Leave room
   socket.on('leave-room', ({ roomId, userId }) => {
     console.log(`👋 User ${userId} is leaving room ${roomId}`);
+
+    // Notify ALL other users in the room BEFORE removing
+    socket.to(roomId).emit('user-left', {
+      userId,
+      socketId: socket.id,
+      reason: 'user_left'
+    });
+
     handleUserLeave(socket, roomId, userId);
   });
 
@@ -150,14 +184,36 @@ io.on('connection', (socket) => {
   socket.on('disconnect', (reason) => {
     console.log('🔴 Client disconnected:', socket.id, '- Reason:', reason);
 
+    // Find which user this socket belongs to
+    let disconnectedUserId = null;
+    userSockets.forEach((socketId, userId) => {
+      if (socketId === socket.id) {
+        disconnectedUserId = userId;
+      }
+    });
+
     // Remove user from all rooms
     rooms.forEach((room, roomId) => {
       if (room.has(socket.id)) {
         const user = room.get(socket.id);
         console.log(`🚪 Removing ${user.userName} from room ${roomId} due to disconnect`);
+
+        // Notify ALL other users in the room BEFORE removing
+        socket.to(roomId).emit('user-left', {
+          userId: user.userId,
+          socketId: socket.id,
+          reason: 'disconnected'
+        });
+
         handleUserLeave(socket, roomId, user.userId);
       }
     });
+
+    // Clean up userSockets mapping
+    if (disconnectedUserId) {
+      userSockets.delete(disconnectedUserId);
+      console.log(`🗑️  Removed user ${disconnectedUserId} from userSockets map`);
+    }
   });
 });
 
@@ -174,12 +230,6 @@ function handleUserLeave(socket, roomId, userId) {
     } else {
       console.log(`📊 Room ${roomId} now has ${room.size} user(s)`);
     }
-
-    // Notify other users
-    socket.to(roomId).emit('user-left', {
-      userId,
-      socketId: socket.id
-    });
 
     socket.leave(roomId);
     console.log(`✅ User ${userId} left room ${roomId}`);
