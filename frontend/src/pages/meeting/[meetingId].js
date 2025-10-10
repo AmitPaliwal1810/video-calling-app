@@ -20,6 +20,7 @@ export default function MeetingRoom() {
   const [screenShareStream, setScreenShareStream] = useState(null);
   const [screenSharePeers, setScreenSharePeers] = useState([]);
   const [isAnyoneScreenSharing, setIsAnyoneScreenSharing] = useState(false);
+  const [screenSharingUser, setScreenSharingUser] = useState(null); // Track who is sharing
   const screenSharePeersRef = useRef([]);
 
   // Check if screen is mobile size
@@ -250,6 +251,33 @@ export default function MeetingRoom() {
       peersRef.current.push(newPeerObj);
 
       setPeers(prevPeers => [...prevPeers, newPeerObj]);
+
+      // If we're currently screen sharing, replace video track for this new peer
+      if (screenSharing && screenShareStream) {
+        console.log('🖥️ Creating screen share connection for new peer:', payload.userName);
+        const screenSharePeer = createScreenSharePeer(payload.userId || payload.from, payload.from, payload.userName || 'User', screenShareStream);
+        
+        if (peer && peer._pc) {
+          // Get the screen share video track
+          const screenVideoTrack = screenShareStream.getVideoTracks()[0];
+          if (screenVideoTrack) {
+            // Find the existing video sender
+            const senders = peer._pc.getSenders();
+            const videoSender = senders.find(sender => 
+              sender.track && sender.track.kind === 'video'
+            );
+            
+            if (videoSender) {
+              // Replace the video track with screen share
+              videoSender.replaceTrack(screenVideoTrack).then(() => {
+                console.log('🖥️ Successfully replaced video track with screen share for new peer:', payload.userName);
+              }).catch(err => {
+                console.error('🖥️ Error replacing video track for new peer:', payload.userName, err);
+              });
+            }
+          }
+        }
+      }
     });
 
     socketRef.current.on('answer', (payload) => {
@@ -296,11 +324,6 @@ export default function MeetingRoom() {
       }
     });
 
-    // Listen for screen share receiver signaling (from users who want to receive screen share)
-    socketRef.current.on('screen-share-receiver-signaling', (payload) => {
-      console.log('🖥️ Screen share receiver signaling received from:', payload.userName);
-      handleScreenShareReceiverSignaling(payload);
-    });
 
     socketRef.current.on('user-left', (payload) => {
       console.log('🚪 User left:', payload.socketId, 'userId:', payload.userId);
@@ -358,6 +381,11 @@ export default function MeetingRoom() {
       
       // Set global screen sharing state
       setIsAnyoneScreenSharing(true);
+      setScreenSharingUser({
+        userId: payload.userId,
+        userName: payload.userName,
+        socketId: payload.socketId
+      });
       
       // First, just add the screen share grid (WebRTC connection will be created later)
       const screenSharePeerObj = {
@@ -382,6 +410,7 @@ export default function MeetingRoom() {
       
       // Set global screen sharing state to false
       setIsAnyoneScreenSharing(false);
+      setScreenSharingUser(null);
       
       // Find and destroy the screen share peer connection
       const screenSharePeerIndex = screenSharePeersRef.current.findIndex(p => p.userId === payload.userId);
@@ -751,18 +780,38 @@ export default function MeetingRoom() {
     ];
 
     const peer = new Peer({
-      initiator: false, // We are the receiver, they will initiate
+      initiator: true, // We are sending screen share, so we initiate
       trickle: false,
       config: { iceServers }
     });
 
     // Add screen share stream to the peer
     if (screenStream) {
-      peer.addStream(screenStream);
+      console.log('🖥️ Adding screen share stream to peer:', {
+        active: screenStream.active,
+        id: screenStream.id,
+        videoTracks: screenStream.getVideoTracks().length,
+        audioTracks: screenStream.getAudioTracks().length
+      });
+      
+      // Try both methods for compatibility
+      if (peer.addStream) {
+        peer.addStream(screenStream);
+        console.log('🖥️ Used addStream method');
+      } else if (peer.addTrack) {
+        screenStream.getTracks().forEach(track => {
+          peer.addTrack(track, screenStream);
+        });
+        console.log('🖥️ Used addTrack method');
+      } else {
+        console.error('🖥️ No addStream or addTrack method available');
+      }
+    } else {
+      console.error('🖥️ No screen stream provided to createScreenSharePeer');
     }
 
     peer.on('signal', (signal) => {
-      console.log('🖥️ Screen share peer signaling answer for:', userName);
+      console.log('🖥️ Screen share peer signaling offer for:', userName);
       socketRef.current.emit('screen-share-signaling', {
         signal,
         to: callerID,
@@ -772,7 +821,14 @@ export default function MeetingRoom() {
     });
 
     peer.on('track', (track, stream) => {
-      console.log('🎵 Screen share track received:', track.kind, 'for', userName);
+      console.log('🎵 Screen share track received:', track.kind, 'for', userName, {
+        trackId: track.id,
+        trackLabel: track.label,
+        streamId: stream.id,
+        streamActive: stream.active,
+        videoTracks: stream.getVideoTracks().length,
+        audioTracks: stream.getAudioTracks().length
+      });
     });
 
     peer.on('connect', () => {
@@ -838,24 +894,30 @@ export default function MeetingRoom() {
     ];
 
     const peer = new Peer({
-      initiator: true, // We initiate the connection to receive screen share
+      initiator: false, // We are receiving, so we don't initiate
       trickle: false,
       config: { iceServers }
     });
 
     peer.on('signal', (signal) => {
-      console.log('🖥️ Screen share receiver signaling offer for:', payload.userName);
-      socketRef.current.emit('screen-share-receiver-signaling', {
+      console.log('🖥️ Screen share receiver signaling answer for:', payload.userName);
+      socketRef.current.emit('screen-share-signaling', {
         signal,
         to: payload.socketId,
         from: user.id,
-        userName: user.name,
-        screenShareId: payload.screenShareId
+        userName: user.name
       });
     });
 
     peer.on('track', (track, stream) => {
-      console.log('🎵 Screen share track received:', track.kind, 'for', payload.userName);
+      console.log('🎵 Screen share track received:', track.kind, 'for', payload.userName, {
+        trackId: track.id,
+        trackLabel: track.label,
+        streamId: stream.id,
+        streamActive: stream.active,
+        videoTracks: stream.getVideoTracks().length,
+        audioTracks: stream.getAudioTracks().length
+      });
       
       // Update the screen share peer with the actual peer connection
       setScreenSharePeers(prev => prev.map(p => 
@@ -883,48 +945,6 @@ export default function MeetingRoom() {
     return peer;
   };
 
-  // Handle incoming screen share receiver signaling (from users who want to receive screen share)
-  const handleScreenShareReceiverSignaling = (payload) => {
-    console.log('🖥️ Handling screen share receiver signaling from:', payload.userName);
-    
-    // Create a new peer connection to send screen share to this user
-    const iceServers = [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' }
-    ];
-
-    const peer = new Peer({
-      initiator: false, // They initiated, we respond
-      trickle: false,
-      config: { iceServers }
-    });
-
-    // Add screen share stream to the peer
-    if (screenShareStream) {
-      peer.addStream(screenShareStream);
-    }
-
-    peer.on('signal', (signal) => {
-      console.log('🖥️ Screen share sender signaling answer for:', payload.userName);
-      socketRef.current.emit('screen-share-signaling', {
-        signal,
-        to: payload.from,
-        from: user.id,
-        userName: user.name
-      });
-    });
-
-    peer.on('connect', () => {
-      console.log('🖥️ Screen share sender connected for:', payload.userName);
-    });
-
-    peer.on('error', (err) => {
-      console.error('🖥️ Screen share sender error for', payload.userName, ':', err);
-    });
-
-    // Signal the incoming offer
-    peer.signal(payload.signal);
-  };
 
   const toggleAudio = () => {
     if (userStreamRef.current && socketRef.current) {
@@ -1009,9 +1029,48 @@ export default function MeetingRoom() {
         setScreenShareStream(screenStream);
         setScreenSharing(true);
         setIsAnyoneScreenSharing(true);
+        setScreenSharingUser({
+          userId: user.id,
+          userName: user.name,
+          socketId: socketRef.current.id
+        });
 
-        // Note: Local screen share is handled by screenSharing state and screenShareStream
-        // No need to add to screenSharePeers - that's only for remote screen shares
+        // Replace user's video with screen share (reverse approach)
+        // Keep video enabled but replace the stream with screen share
+        if (userVideoRef.current) {
+          userVideoRef.current.srcObject = screenStream;
+          console.log('🖥️ Replaced user video with screen share stream');
+        }
+
+        // Replace video tracks in existing peer connections with screen share (reverse approach)
+        console.log('🖥️ Replacing video tracks with screen share for', peersRef.current.length, 'existing peers');
+        
+        peersRef.current.forEach(({ userName: peerName, userId: peerId, peer }) => {
+          console.log('🖥️ Replacing video track for:', peerName);
+          
+          if (peer && peer._pc) {
+            // Get the screen share video track
+            const screenVideoTrack = screenStream.getVideoTracks()[0];
+            if (screenVideoTrack) {
+              // Find the existing video sender
+              const senders = peer._pc.getSenders();
+              const videoSender = senders.find(sender => 
+                sender.track && sender.track.kind === 'video'
+              );
+              
+              if (videoSender) {
+                // Replace the video track with screen share
+                videoSender.replaceTrack(screenVideoTrack).then(() => {
+                  console.log('🖥️ Successfully replaced video track with screen share for:', peerName);
+                }).catch(err => {
+                  console.error('🖥️ Error replacing video track for:', peerName, err);
+                });
+              } else {
+                console.log('🖥️ No video sender found for:', peerName);
+              }
+            }
+          }
+        });
 
         // Handle screen share stop
         videoTrack.onended = () => {
@@ -1046,14 +1105,44 @@ export default function MeetingRoom() {
     // Clear screen share peers state (this removes the grid)
     setScreenSharePeers([]);
 
-    // Ensure user video shows camera feed (this should already be the case)
+    // Restore user video to camera feed (reverse approach)
     if (userVideoRef.current && userStreamRef.current) {
       userVideoRef.current.srcObject = userStreamRef.current;
+      console.log('🖥️ Restored user video to camera feed after stopping screen sharing');
     }
+
+    // Restore original video tracks in peer connections
+    console.log('🖥️ Restoring original video tracks for', peersRef.current.length, 'peers');
+    
+    peersRef.current.forEach(({ userName: peerName, userId: peerId, peer }) => {
+      console.log('🖥️ Restoring video track for:', peerName);
+      
+      if (peer && peer._pc && userStreamRef.current) {
+        // Get the original video track
+        const originalVideoTrack = userStreamRef.current.getVideoTracks()[0];
+        if (originalVideoTrack) {
+          // Find the existing video sender
+          const senders = peer._pc.getSenders();
+          const videoSender = senders.find(sender => 
+            sender.track && sender.track.kind === 'video'
+          );
+          
+          if (videoSender) {
+            // Replace the screen share track with original video track
+            videoSender.replaceTrack(originalVideoTrack).then(() => {
+              console.log('🖥️ Successfully restored original video track for:', peerName);
+            }).catch(err => {
+              console.error('🖥️ Error restoring video track for:', peerName, err);
+            });
+          }
+        }
+      }
+    });
 
     setScreenSharing(false);
     setScreenShareStream(null);
     setIsAnyoneScreenSharing(false);
+    setScreenSharingUser(null);
 
     // Notify other users about stopping screen sharing
     if (socketRef.current) {
@@ -1189,45 +1278,9 @@ export default function MeetingRoom() {
         minHeight: '400px',
         maxHeight: 'calc(100vh - 120px)'
       }}>
-        {/* Screen Share - Always first if active (local or remote) */}
-        {(screenSharing || screenSharePeers.length > 0) && (
-          <>
-            {console.log('🖥️ Rendering screen share:', {
-              screenSharing,
-              screenSharePeers: screenSharePeers.length,
-              screenShareStream: screenShareStream ? {
-                active: screenShareStream.active,
-                id: screenShareStream.id,
-                videoTracks: screenShareStream.getVideoTracks().length
-              } : null
-            })}
-            
-            {/* Local Screen Share */}
-            {screenSharing && (
-              <ScreenShare 
-                userName={user?.name}
-                userId={user?.id}
-                isLocal={true}
-                stream={screenShareStream}
-              />
-            )}
-            
-            {/* Remote Screen Shares */}
-            {!screenSharing && screenSharePeers.slice(0, 1).map((screenPeer) => (
-              <ScreenShare 
-                key={screenPeer.peerID}
-                userName={screenPeer.userName}
-                userId={screenPeer.userId}
-                isLocal={false}
-                peer={screenPeer.peer}
-              />
-            ))}
-          </>
-        )}
-
-        {/* Local user video - always show (even when screen sharing) */}
+        {/* Local user video - shows screen share when sharing, camera when not */}
         <div className="video-container" style={{ position: 'relative' }}>
-            {/* Video element */}
+            {/* Video element - shows screen share or camera */}
             <video
               ref={userVideoRef}
               autoPlay
@@ -1296,6 +1349,51 @@ export default function MeetingRoom() {
               />
             ));
           })()}
+
+          {/* User initials grid when screen sharing (reverse approach) - show for ALL users */}
+          {screenSharingUser && (
+            <div className="video-container" style={{ 
+              position: 'relative',
+              backgroundColor: getUserColor(screenSharingUser.userName),
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '8px'
+            }}>
+              <div 
+                style={{
+                  width: '120px',
+                  height: '120px',
+                  borderRadius: '50%',
+                  backgroundColor: 'white',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  border: '3px solid #333',
+                  boxShadow: '0 4px 8px rgba(0,0,0,0.3)'
+                }}
+              >
+                <span style={{
+                  fontSize: '48px',
+                  fontWeight: 'bold',
+                  color: '#333'
+                }}>
+                  {getInitials(screenSharingUser.userName)}
+                </span>
+              </div>
+              <div className="video-name" style={{ 
+                position: 'absolute',
+                bottom: '10px',
+                left: '10px',
+                color: 'white',
+                fontSize: '14px',
+                fontWeight: 'bold',
+                textShadow: '1px 1px 2px rgba(0,0,0,0.8)'
+              }}>
+                {screenSharingUser.userName} {screenSharingUser.userId === user?.id ? '(You)' : ''}
+              </div>
+            </div>
+          )}
 
           {/* Additional users indicator - adjust based on screen sharing */}
           {(() => {
@@ -1407,10 +1505,15 @@ function ScreenShare({ userName, userId, isLocal = false, stream = null, peer = 
       videoRef.current.play().catch(err => console.error('Screen share play error:', err));
     } else if (!isLocal && peer) {
       // Remote screen share - listen for track events from separate peer connection
-      console.log('Setting up remote screen share peer for:', userName);
+      console.log('Setting up remote screen share peer for:', userName, 'peer:', peer);
       
       peer.on('track', (track, stream) => {
-        console.log('🎵 Screen share track received:', track.kind, 'for', userName);
+        console.log('🎵 Screen share track received in ScreenShare component:', track.kind, 'for', userName, {
+          trackId: track.id,
+          trackLabel: track.label,
+          streamId: stream.id,
+          streamActive: stream.active
+        });
         
         // Handle all video tracks from screen share peer (they should all be screen share)
         if (track.kind === 'video' && videoRef.current) {
