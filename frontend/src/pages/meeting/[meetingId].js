@@ -16,6 +16,35 @@ export default function MeetingRoom() {
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
+
+  // Generate initials from user name
+  const getInitials = (name) => {
+    if (!name) return '?';
+    return name
+      .split(' ')
+      .map(word => word.charAt(0))
+      .join('')
+      .toUpperCase()
+      .slice(0, 2);
+  };
+
+  // Generate a consistent color for the user based on their name
+  const getUserColor = (name) => {
+    if (!name) return '#666';
+    
+    const colors = [
+      '#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7',
+      '#DDA0DD', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E9',
+      '#F8C471', '#82E0AA', '#F1948A', '#85C1E9', '#D7BDE2'
+    ];
+    
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+      hash = name.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    
+    return colors[Math.abs(hash) % colors.length];
+  };
   const [meeting, setMeeting] = useState(null);
 
   const socketRef = useRef();
@@ -111,7 +140,8 @@ export default function MeetingRoom() {
             peer,
             userName: existingUser.userName,
             userId: existingUser.userId,
-            isMuted: false // Initialize as not muted
+            isMuted: false, // Initialize as not muted
+            videoEnabled: true // Initialize as video on
           };
 
           peersRef.current.push(peerObj);
@@ -162,7 +192,8 @@ export default function MeetingRoom() {
         peer,
         userName: newUser.userName,
         userId: newUser.userId,
-        isMuted: false // Initialize as not muted
+        isMuted: false, // Initialize as not muted
+        videoEnabled: true // Initialize as video on
       };
 
       peersRef.current.push(newPeerObj);
@@ -195,7 +226,8 @@ export default function MeetingRoom() {
         peer,
         userName: payload.userName || 'User',
         userId: payload.userId || payload.from,
-        isMuted: false // Initialize as not muted
+        isMuted: false, // Initialize as not muted
+        videoEnabled: true // Initialize as video on
       };
 
       peersRef.current.push(newPeerObj);
@@ -264,6 +296,22 @@ export default function MeetingRoom() {
         // Update the peer's mute status
         peerObj.isMuted = !payload.enabled;
         console.log(`📢 ${peerObj.userName} is now ${peerObj.isMuted ? 'MUTED' : 'UNMUTED'}`);
+        
+        // Trigger a re-render by updating the peers state
+        setPeers(prevPeers => [...prevPeers]);
+      }
+    });
+
+    // Listen for video toggle events from other users
+    socketRef.current.on('user-toggled-video', (payload) => {
+      console.log('📹 User toggled video:', payload.userId, 'enabled:', payload.enabled);
+      
+      // Find the peer and update their video status
+      const peerObj = peersRef.current.find(p => p.userId === payload.userId);
+      if (peerObj) {
+        // Update the peer's video status
+        peerObj.videoEnabled = payload.enabled;
+        console.log(`📹 ${peerObj.userName} video is now ${peerObj.videoEnabled ? 'ON' : 'OFF'}`);
         
         // Trigger a re-render by updating the peers state
         setPeers(prevPeers => [...prevPeers]);
@@ -839,14 +887,55 @@ export default function MeetingRoom() {
 
       <div className="video-grid">
         {/* Local user video */}
-        <div className="video-container">
+        <div className="video-container" style={{ position: 'relative' }}>
+          {/* Video element */}
           <video
             ref={userVideoRef}
             autoPlay
             playsInline
             muted
-            style={{ width: '100%', height: '100%' }}
+            style={{ 
+              width: '100%', 
+              height: '100%',
+              display: videoEnabled ? 'block' : 'none'
+            }}
           />
+          
+          {/* Avatar when video is off */}
+          {!videoEnabled && (
+            <div 
+              style={{
+                width: '100%',
+                height: '100%',
+                backgroundColor: getUserColor(user?.name),
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                position: 'relative'
+              }}
+            >
+              <div
+                style={{
+                  width: '120px',
+                  height: '120px',
+                  borderRadius: '50%',
+                  backgroundColor: 'white',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '48px',
+                  fontWeight: 'bold',
+                  color: '#333',
+                  textShadow: '1px 1px 2px rgba(0,0,0,0.1)',
+                  border: '3px solid #333',
+                  boxShadow: '0 4px 8px rgba(0,0,0,0.2)'
+                }}
+              >
+                {getInitials(user?.name)}
+              </div>
+            </div>
+          )}
+          
           <div className="video-name">{user?.name} (You)</div>
         </div>
 
@@ -858,6 +947,7 @@ export default function MeetingRoom() {
             userName={peer.userName} 
             userId={peer.userId}
             isMuted={peer.isMuted || false}
+            videoEnabled={peer.videoEnabled !== false} // Default to true if not set
             currentUserId={user?.id}
           />
         ))}
@@ -900,7 +990,7 @@ export default function MeetingRoom() {
   );
 }
 
-function Video({ peer, userName, userId, isMuted, currentUserId }) {
+function Video({ peer, userName, userId, isMuted, videoEnabled, currentUserId }) {
   const videoRef = useRef();
   const audioRef = useRef();
   const audioContextRef = useRef();
@@ -912,15 +1002,63 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
 
-  // Check if user is muted (for local user only)
-  const checkMuteStatus = (audioStream) => {
-    if (audioStream && audioStream.getAudioTracks().length > 0) {
-      const audioTrack = audioStream.getAudioTracks()[0];
-      const muted = !audioTrack.enabled;
-      console.log(`${userName} local mute status: ${muted ? 'MUTED' : 'UNMUTED'}`);
+  // Generate initials from user name
+  const getInitials = (name) => {
+    if (!name) return '?';
+    return name
+      .split(' ')
+      .map(word => word.charAt(0))
+      .join('')
+      .toUpperCase()
+      .slice(0, 2);
+  };
+
+  // Generate a consistent color for the user based on their name
+  const getUserColor = (name) => {
+    if (!name) return '#666';
+    
+    const colors = [
+      '#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7',
+      '#DDA0DD', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E9',
+      '#F8C471', '#82E0AA', '#F1948A', '#85C1E9', '#D7BDE2'
+    ];
+    
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+      hash = name.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    
+    return colors[Math.abs(hash) % colors.length];
+  };
+
+  // Check video and audio track status
+  const checkTrackStatus = (stream) => {
+    if (stream) {
+      const videoTracks = stream.getVideoTracks();
+      const audioTracks = stream.getAudioTracks();
       
-      // Only monitor for local user (when userId matches current user)
-      if (userId === currentUserId) {
+      // Check video status (for local user only)
+      if (videoTracks.length > 0 && userId === currentUserId) {
+        const videoTrack = videoTracks[0];
+        const videoOn = videoTrack.enabled;
+        console.log(`${userName} local video status: ${videoOn ? 'ON' : 'OFF'}`);
+        
+        // Monitor video track changes for local user
+        const handleVideoChange = () => {
+          const newVideoOn = videoTrack.enabled;
+          console.log(`${userName} local video status changed: ${newVideoOn ? 'ON' : 'OFF'}`);
+        };
+        
+        videoTrack.addEventListener('mute', handleVideoChange);
+        videoTrack.addEventListener('unmute', handleVideoChange);
+      }
+      
+      // Check audio status (for local user only)
+      if (audioTracks.length > 0 && userId === currentUserId) {
+        const audioTrack = audioTracks[0];
+        const muted = !audioTrack.enabled;
+        console.log(`${userName} local mute status: ${muted ? 'MUTED' : 'UNMUTED'}`);
+        
         const handleMuteChange = () => {
           const newMuted = !audioTrack.enabled;
           console.log(`${userName} local mute status changed: ${newMuted ? 'MUTED' : 'UNMUTED'}`);
@@ -928,11 +1066,6 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
         
         audioTrack.addEventListener('mute', handleMuteChange);
         audioTrack.addEventListener('unmute', handleMuteChange);
-        
-        return () => {
-          audioTrack.removeEventListener('mute', handleMuteChange);
-          audioTrack.removeEventListener('unmute', handleMuteChange);
-        };
       }
     }
   };
@@ -1042,8 +1175,8 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
         setHasAudio(true);
         audioRef.current.play().catch(err => console.error('Audio play error:', err));
         
-        // Check mute status
-        checkMuteStatus(audioStream);
+        // Check track status (video and audio)
+        checkTrackStatus(stream);
         
         // Setup audio level detection
         setupAudioLevelDetection(audioStream);
@@ -1101,9 +1234,6 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
         audioRef.current.srcObject = audioStream;
         setHasAudio(true);
         
-        // Check mute status
-        checkMuteStatus(audioStream);
-        
         // Setup audio level detection
         setupAudioLevelDetection(audioStream);
         
@@ -1121,6 +1251,9 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
       } else {
         console.warn('⚠️ No audio tracks in stream for:', userName);
       }
+      
+      // Check track status (video and audio) - call after handling both video and audio
+      checkTrackStatus(remoteStream);
     };
 
     peer.on('stream', handleStream);
@@ -1137,8 +1270,8 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
         audioRef.current.srcObject = audioStream;
         setHasAudio(true);
         
-        // Check mute status
-        checkMuteStatus(audioStream);
+        // Check track status (video and audio)
+        checkTrackStatus(stream);
         
         // Setup audio level detection for new track
         setupAudioLevelDetection(audioStream);
@@ -1230,6 +1363,7 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
 
   return (
     <div className="video-container" style={{ position: 'relative' }}>
+      {/* Video element */}
       <video
         ref={videoRef}
         autoPlay
@@ -1240,9 +1374,45 @@ function Video({ peer, userName, userId, isMuted, currentUserId }) {
           height: '100%',
           objectFit: 'cover',
           backgroundColor: '#000',
-          display: 'block'
+          display: videoEnabled ? 'block' : 'none'
         }}
       />
+      
+      {/* Avatar when video is off */}
+      {!videoEnabled && (
+        <div 
+          style={{
+            width: '100%',
+            height: '100%',
+            backgroundColor: getUserColor(userName),
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            position: 'relative'
+          }}
+        >
+          <div
+            style={{
+              width: '120px',
+              height: '120px',
+              borderRadius: '50%',
+              backgroundColor: 'white',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '48px',
+              fontWeight: 'bold',
+              color: '#333',
+              textShadow: '1px 1px 2px rgba(0,0,0,0.1)',
+              border: '3px solid #333',
+              boxShadow: '0 4px 8px rgba(0,0,0,0.2)'
+            }}
+          >
+            {getInitials(userName)}
+          </div>
+        </div>
+      )}
+      
       {/* Separate audio element for better audio handling */}
       <audio
         ref={audioRef}
