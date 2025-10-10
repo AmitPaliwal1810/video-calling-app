@@ -146,14 +146,25 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Screen sharing started
-  socket.on('start-screen-share', ({ roomId, userId }) => {
-    socket.to(roomId).emit('user-started-screen-share', { userId, socketId: socket.id });
+  // WebRTC signaling - Screen share
+  socket.on('screen-share-signaling', ({ signal, to, from, userName }) => {
+    console.log(`🖥️ Relaying screen share signaling from ${userName} (${from}) to ${to}`);
+    socket.to(to).emit('screen-share-signaling', {
+      signal,
+      from,
+      userName
+    });
   });
 
-  // Screen sharing stopped
-  socket.on('stop-screen-share', ({ roomId, userId }) => {
-    socket.to(roomId).emit('user-stopped-screen-share', { userId, socketId: socket.id });
+  // WebRTC signaling - Screen share receiver
+  socket.on('screen-share-receiver-signaling', ({ signal, to, from, userName, screenShareId }) => {
+    console.log(`🖥️ Relaying screen share receiver signaling from ${userName} (${from}) to ${to} for screen share ${screenShareId}`);
+    socket.to(to).emit('screen-share-receiver-signaling', {
+      signal,
+      from,
+      userName,
+      screenShareId
+    });
   });
 
   // Toggle video
@@ -164,6 +175,30 @@ io.on('connection', (socket) => {
   // Toggle audio
   socket.on('toggle-audio', ({ roomId, userId, enabled }) => {
     socket.to(roomId).emit('user-toggled-audio', { userId, socketId: socket.id, enabled });
+  });
+
+  // Screen sharing events
+  socket.on('screen-share-started', ({ roomId, userId, userName }) => {
+    console.log(`🖥️ User ${userName} (${userId}) started screen sharing in room ${roomId}`);
+    
+    // Generate a unique screen share ID
+    const screenShareId = `screen-${userId}-${Date.now()}`;
+    
+    socket.to(roomId).emit('user-started-screen-share', { 
+      userId, 
+      userName, 
+      socketId: socket.id,
+      screenShareId: screenShareId
+    });
+  });
+
+  socket.on('screen-share-stopped', ({ roomId, userId, userName }) => {
+    console.log(`🖥️ User ${userName} (${userId}) stopped screen sharing in room ${roomId}`);
+    socket.to(roomId).emit('user-stopped-screen-share', { 
+      userId, 
+      userName, 
+      socketId: socket.id 
+    });
   });
 
   // Leave room
