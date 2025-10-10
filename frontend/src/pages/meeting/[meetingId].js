@@ -110,7 +110,8 @@ export default function MeetingRoom() {
             peerID: existingUser.socketId,
             peer,
             userName: existingUser.userName,
-            userId: existingUser.userId
+            userId: existingUser.userId,
+            isMuted: false // Initialize as not muted
           };
 
           peersRef.current.push(peerObj);
@@ -160,7 +161,8 @@ export default function MeetingRoom() {
         peerID: newUser.socketId,
         peer,
         userName: newUser.userName,
-        userId: newUser.userId
+        userId: newUser.userId,
+        isMuted: false // Initialize as not muted
       };
 
       peersRef.current.push(newPeerObj);
@@ -192,7 +194,8 @@ export default function MeetingRoom() {
         peerID: payload.from,
         peer,
         userName: payload.userName || 'User',
-        userId: payload.userId || payload.from
+        userId: payload.userId || payload.from,
+        isMuted: false // Initialize as not muted
       };
 
       peersRef.current.push(newPeerObj);
@@ -250,6 +253,22 @@ export default function MeetingRoom() {
         console.log('⚠️  No peer found for departed user:', payload.socketId);
       }
     });
+
+    // Listen for audio toggle events from other users
+    socketRef.current.on('user-toggled-audio', (payload) => {
+      console.log('🔊 User toggled audio:', payload.userId, 'enabled:', payload.enabled);
+      
+      // Find the peer and update their mute status
+      const peerObj = peersRef.current.find(p => p.userId === payload.userId);
+      if (peerObj) {
+        // Update the peer's mute status
+        peerObj.isMuted = !payload.enabled;
+        console.log(`📢 ${peerObj.userName} is now ${peerObj.isMuted ? 'MUTED' : 'UNMUTED'}`);
+        
+        // Trigger a re-render by updating the peers state
+        setPeers(prevPeers => [...prevPeers]);
+      }
+    });
   };
 
   const initializeMeeting = async () => {
@@ -261,10 +280,34 @@ export default function MeetingRoom() {
       // Join meeting
       await api.post(`/meetings/${meetingId}/join`);
 
-      // Get user media
+      // Get user media with specific constraints
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 }
+        },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 44100
+        }
+      });
+
+      console.log('🎤 User media stream obtained:', {
+        active: stream.active,
+        id: stream.id,
+        videoTracks: stream.getVideoTracks().length,
+        audioTracks: stream.getAudioTracks().length,
+        audioTrackDetails: stream.getAudioTracks().map(track => ({
+          id: track.id,
+          enabled: track.enabled,
+          muted: track.muted,
+          readyState: track.readyState,
+          label: track.label,
+          settings: track.getSettings()
+        }))
       });
 
       userStreamRef.current = stream;
@@ -338,7 +381,10 @@ export default function MeetingRoom() {
       stream,
       config: {
         iceServers
-      }
+      },
+      // Ensure audio tracks are properly handled
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: true
     });
 
     peer.on('signal', signal => {
@@ -376,6 +422,14 @@ export default function MeetingRoom() {
       console.log('Peer connection state:', peer._pc?.connectionState);
       console.log('ICE connection state:', peer._pc?.iceConnectionState);
       console.log('Signaling state:', peer._pc?.signalingState);
+      
+      // Verify audio tracks are being sent
+      const senders = peer._pc.getSenders();
+      console.log('📤 Audio senders:', senders.filter(s => s.track?.kind === 'audio').map(s => ({
+        trackId: s.track?.id,
+        enabled: s.track?.enabled,
+        readyState: s.track?.readyState
+      })));
     });
 
     peer.on('close', () => {
@@ -387,9 +441,30 @@ export default function MeetingRoom() {
       console.log('Stream details in createPeer:', {
         active: stream.active,
         id: stream.id,
-        videoTracks: stream.getVideoTracks().map(t => ({ enabled: t.enabled, readyState: t.readyState })),
-        audioTracks: stream.getAudioTracks().map(t => ({ enabled: t.enabled, readyState: t.readyState }))
+        videoTracks: stream.getVideoTracks().map(t => ({ 
+          id: t.id,
+          enabled: t.enabled, 
+          readyState: t.readyState,
+          muted: t.muted,
+          label: t.label
+        })),
+        audioTracks: stream.getAudioTracks().map(t => ({ 
+          id: t.id,
+          enabled: t.enabled, 
+          readyState: t.readyState,
+          muted: t.muted,
+          label: t.label,
+          settings: t.getSettings()
+        }))
       });
+      
+      // Verify audio tracks are properly received
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length > 0) {
+        console.log('🎤 Audio track received successfully:', audioTracks[0].label);
+      } else {
+        console.warn('⚠️ No audio tracks received in stream');
+      }
     });
 
     peer.on('track', (track, stream) => {
@@ -435,7 +510,10 @@ export default function MeetingRoom() {
       stream,
       config: {
         iceServers
-      }
+      },
+      // Ensure audio tracks are properly handled
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: true
     });
 
     peer.on('signal', signal => {
@@ -473,6 +551,14 @@ export default function MeetingRoom() {
       console.log('Peer connection state:', peer._pc?.connectionState);
       console.log('ICE connection state:', peer._pc?.iceConnectionState);
       console.log('Signaling state:', peer._pc?.signalingState);
+      
+      // Verify audio tracks are being sent
+      const senders = peer._pc.getSenders();
+      console.log('📤 Audio senders:', senders.filter(s => s.track?.kind === 'audio').map(s => ({
+        trackId: s.track?.id,
+        enabled: s.track?.enabled,
+        readyState: s.track?.readyState
+      })));
     });
 
     peer.on('close', () => {
@@ -484,9 +570,30 @@ export default function MeetingRoom() {
       console.log('Stream details in addPeer:', {
         active: stream.active,
         id: stream.id,
-        videoTracks: stream.getVideoTracks().map(t => ({ enabled: t.enabled, readyState: t.readyState })),
-        audioTracks: stream.getAudioTracks().map(t => ({ enabled: t.enabled, readyState: t.readyState }))
+        videoTracks: stream.getVideoTracks().map(t => ({ 
+          id: t.id,
+          enabled: t.enabled, 
+          readyState: t.readyState,
+          muted: t.muted,
+          label: t.label
+        })),
+        audioTracks: stream.getAudioTracks().map(t => ({ 
+          id: t.id,
+          enabled: t.enabled, 
+          readyState: t.readyState,
+          muted: t.muted,
+          label: t.label,
+          settings: t.getSettings()
+        }))
       });
+      
+      // Verify audio tracks are properly received
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length > 0) {
+        console.log('🎤 Audio track received successfully:', audioTracks[0].label);
+      } else {
+        console.warn('⚠️ No audio tracks received in stream');
+      }
     });
 
     peer.on('track', (track, stream) => {
@@ -536,17 +643,34 @@ export default function MeetingRoom() {
     if (!screenSharing) {
       try {
         const screenStream = await navigator.mediaDevices.getDisplayMedia({
-          video: true
+          video: true,
+          audio: true // Enable audio for screen sharing
+        });
+
+        console.log('🖥️ Screen sharing stream obtained:', {
+          active: screenStream.active,
+          id: screenStream.id,
+          videoTracks: screenStream.getVideoTracks().length,
+          audioTracks: screenStream.getAudioTracks().length
         });
 
         screenStreamRef.current = screenStream;
 
-        // Replace video track for all peers
+        // Replace video track for all peers (keep audio from original stream)
         const videoTrack = screenStream.getVideoTracks()[0];
+        const originalAudioTrack = userStreamRef.current?.getAudioTracks()[0];
+        
         peersRef.current.forEach(({ peer }) => {
           const sender = peer._pc.getSenders().find(s => s.track?.kind === 'video');
-          if (sender) {
+          if (sender && videoTrack) {
             sender.replaceTrack(videoTrack);
+          }
+          
+          // Ensure audio track is still being sent
+          const audioSender = peer._pc.getSenders().find(s => s.track?.kind === 'audio');
+          if (audioSender && originalAudioTrack && !audioSender.track) {
+            // Re-add audio track if it was removed
+            peer.addTrack(originalAudioTrack, userStreamRef.current);
           }
         });
 
@@ -728,7 +852,14 @@ export default function MeetingRoom() {
 
         {/* Remote users videos */}
         {peers.map((peer) => (
-          <Video key={peer.peerID} peer={peer.peer} userName={peer.userName} />
+          <Video 
+            key={peer.peerID} 
+            peer={peer.peer} 
+            userName={peer.userName} 
+            userId={peer.userId}
+            isMuted={peer.isMuted || false}
+            currentUserId={user?.id}
+          />
         ))}
       </div>
 
@@ -769,9 +900,126 @@ export default function MeetingRoom() {
   );
 }
 
-function Video({ peer, userName }) {
-  const ref = useRef();
+function Video({ peer, userName, userId, isMuted, currentUserId }) {
+  const videoRef = useRef();
+  const audioRef = useRef();
+  const audioContextRef = useRef();
+  const analyserRef = useRef();
+  const dataArrayRef = useRef();
+  const animationFrameRef = useRef();
   const [hasStream, setHasStream] = useState(false);
+  const [hasAudio, setHasAudio] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+
+  // Check if user is muted (for local user only)
+  const checkMuteStatus = (audioStream) => {
+    if (audioStream && audioStream.getAudioTracks().length > 0) {
+      const audioTrack = audioStream.getAudioTracks()[0];
+      const muted = !audioTrack.enabled;
+      console.log(`${userName} local mute status: ${muted ? 'MUTED' : 'UNMUTED'}`);
+      
+      // Only monitor for local user (when userId matches current user)
+      if (userId === currentUserId) {
+        const handleMuteChange = () => {
+          const newMuted = !audioTrack.enabled;
+          console.log(`${userName} local mute status changed: ${newMuted ? 'MUTED' : 'UNMUTED'}`);
+        };
+        
+        audioTrack.addEventListener('mute', handleMuteChange);
+        audioTrack.addEventListener('unmute', handleMuteChange);
+        
+        return () => {
+          audioTrack.removeEventListener('mute', handleMuteChange);
+          audioTrack.removeEventListener('unmute', handleMuteChange);
+        };
+      }
+    }
+  };
+
+  // Audio level detection function
+  const setupAudioLevelDetection = (audioStream) => {
+    try {
+      // Create audio context for analyzing audio levels
+      audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioContextRef.current.createMediaStreamSource(audioStream);
+      
+      // Create analyser node
+      analyserRef.current = audioContextRef.current.createAnalyser();
+      analyserRef.current.fftSize = 256;
+      analyserRef.current.smoothingTimeConstant = 0.3; // Reduced for more responsive detection
+      
+      // Connect source to analyser
+      source.connect(analyserRef.current);
+      
+      // Create data array for frequency data
+      const bufferLength = analyserRef.current.frequencyBinCount;
+      dataArrayRef.current = new Uint8Array(bufferLength);
+      
+      console.log(`🎤 Setting up audio level detection for ${userName}`);
+      
+      // Start monitoring audio levels
+      const monitorAudioLevel = () => {
+        if (analyserRef.current && dataArrayRef.current) {
+          // Use both frequency and time domain data for better speech detection
+          analyserRef.current.getByteFrequencyData(dataArrayRef.current);
+          
+          // Calculate average audio level from frequency data
+          let sum = 0;
+          for (let i = 0; i < bufferLength; i++) {
+            sum += dataArrayRef.current[i];
+          }
+          const average = sum / bufferLength;
+          const normalizedLevel = average / 255; // Normalize to 0-1
+          
+          // Also get time domain data for speech detection
+          const timeData = new Uint8Array(bufferLength);
+          analyserRef.current.getByteTimeDomainData(timeData);
+          
+          // Calculate RMS (Root Mean Square) for better speech detection
+          let rms = 0;
+          for (let i = 0; i < bufferLength; i++) {
+            const sample = (timeData[i] - 128) / 128; // Convert to -1 to 1 range
+            rms += sample * sample;
+          }
+          rms = Math.sqrt(rms / bufferLength);
+          
+          // Use the higher of the two values for better detection
+          const finalLevel = Math.max(normalizedLevel, rms);
+          
+          setAudioLevel(finalLevel);
+          
+          // Determine if user is speaking (lower threshold for better detection)
+          const speakingThreshold = 0.03; // Even lower threshold
+          const wasSpeaking = isSpeaking;
+          const nowSpeaking = finalLevel > speakingThreshold;
+          
+          if (nowSpeaking !== wasSpeaking) {
+            setIsSpeaking(nowSpeaking);
+            console.log(`🎤 ${userName} is ${nowSpeaking ? 'SPEAKING' : 'SILENT'} (freq: ${normalizedLevel.toFixed(3)}, rms: ${rms.toFixed(3)}, final: ${finalLevel.toFixed(3)})`);
+          }
+          
+          // Continue monitoring
+          animationFrameRef.current = requestAnimationFrame(monitorAudioLevel);
+        }
+      };
+      
+      monitorAudioLevel();
+      
+    } catch (error) {
+      console.error(`Error setting up audio level detection for ${userName}:`, error);
+    }
+  };
+
+  // Cleanup audio level detection
+  const cleanupAudioLevelDetection = () => {
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+    }
+    if (audioContextRef.current) {
+      audioContextRef.current.close();
+    }
+  };
 
   useEffect(() => {
     console.log('Video component mounted for:', userName);
@@ -779,10 +1027,26 @@ function Video({ peer, userName }) {
     // Check if stream already exists
     if (peer.streams && peer.streams.length > 0) {
       console.log('Stream already available for:', userName);
-      if (ref.current) {
-        ref.current.srcObject = peer.streams[0];
+      const stream = peer.streams[0];
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
         setHasStream(true);
-        ref.current.play().catch(err => console.error('Play error:', err));
+        videoRef.current.play().catch(err => console.error('Play error:', err));
+      }
+      
+      // Handle audio separately
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length > 0 && audioRef.current) {
+        const audioStream = new MediaStream(audioTracks);
+        audioRef.current.srcObject = audioStream;
+        setHasAudio(true);
+        audioRef.current.play().catch(err => console.error('Audio play error:', err));
+        
+        // Check mute status
+        checkMuteStatus(audioStream);
+        
+        // Setup audio level detection
+        setupAudioLevelDetection(audioStream);
       }
     }
 
@@ -790,14 +1054,19 @@ function Video({ peer, userName }) {
       console.log('🎥 Received stream event from peer:', userName);
       console.log('Stream active:', remoteStream.active);
       console.log('Stream tracks:', remoteStream.getTracks().length);
-      console.log('Video tracks:', remoteStream.getVideoTracks().map(t => ({
+      
+      const videoTracks = remoteStream.getVideoTracks();
+      const audioTracks = remoteStream.getAudioTracks();
+      
+      console.log('Video tracks:', videoTracks.map(t => ({
         id: t.id,
         enabled: t.enabled,
         muted: t.muted,
         readyState: t.readyState,
         label: t.label
       })));
-      console.log('Audio tracks:', remoteStream.getAudioTracks().map(t => ({
+      
+      console.log('Audio tracks:', audioTracks.map(t => ({
         id: t.id,
         enabled: t.enabled,
         muted: t.muted,
@@ -805,17 +1074,17 @@ function Video({ peer, userName }) {
         label: t.label
       })));
 
-      if (ref.current) {
-        // Set the stream
-        ref.current.srcObject = remoteStream;
+      // Handle video
+      if (videoRef.current && videoTracks.length > 0) {
+        videoRef.current.srcObject = remoteStream;
         setHasStream(true);
 
-        console.log('✅ Set srcObject for:', userName);
+        console.log('✅ Set video srcObject for:', userName);
 
         // Wait a bit then force play
         setTimeout(() => {
-          if (ref.current) {
-            ref.current.play()
+          if (videoRef.current) {
+            videoRef.current.play()
               .then(() => {
                 console.log('▶️ Video playing for:', userName);
               })
@@ -824,8 +1093,33 @@ function Video({ peer, userName }) {
               });
           }
         }, 100);
+      }
+
+      // Handle audio separately
+      if (audioTracks.length > 0 && audioRef.current) {
+        const audioStream = new MediaStream(audioTracks);
+        audioRef.current.srcObject = audioStream;
+        setHasAudio(true);
+        
+        // Check mute status
+        checkMuteStatus(audioStream);
+        
+        // Setup audio level detection
+        setupAudioLevelDetection(audioStream);
+        
+        setTimeout(() => {
+          if (audioRef.current) {
+            audioRef.current.play()
+              .then(() => {
+                console.log('🔊 Audio playing for:', userName);
+              })
+              .catch(err => {
+                console.error('❌ Error playing audio for:', userName, err);
+              });
+          }
+        }, 100);
       } else {
-        console.error('❌ ref.current is null for:', userName);
+        console.warn('⚠️ No audio tracks in stream for:', userName);
       }
     };
 
@@ -834,9 +1128,22 @@ function Video({ peer, userName }) {
     // Also listen for track events
     peer.on('track', (track, stream) => {
       console.log('🎵 Track event received:', track.kind, 'for', userName);
-      if (ref.current && ref.current.srcObject !== stream) {
-        ref.current.srcObject = stream;
+      
+      if (track.kind === 'video' && videoRef.current) {
+        videoRef.current.srcObject = stream;
         setHasStream(true);
+      } else if (track.kind === 'audio' && audioRef.current) {
+        const audioStream = new MediaStream([track]);
+        audioRef.current.srcObject = audioStream;
+        setHasAudio(true);
+        
+        // Check mute status
+        checkMuteStatus(audioStream);
+        
+        // Setup audio level detection for new track
+        setupAudioLevelDetection(audioStream);
+        
+        audioRef.current.play().catch(err => console.error('Audio track play error:', err));
       }
     });
 
@@ -844,19 +1151,90 @@ function Video({ peer, userName }) {
     return () => {
       console.log('Video component unmounting for:', userName);
       peer.off('stream', handleStream);
-      if (ref.current) {
-        ref.current.srcObject = null;
+      
+      // Cleanup audio level detection
+      cleanupAudioLevelDetection();
+      
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+      if (audioRef.current) {
+        audioRef.current.srcObject = null;
       }
     };
   }, [peer, userName]);
 
+  // SVG Network Icon Component
+  const NetworkIcon = ({ isActive }) => (
+    <svg 
+      width="24" 
+      height="24" 
+      viewBox="0 0 24 24" 
+      fill="none" 
+      style={{
+        opacity: isActive ? 1 : 0.4,
+        transition: 'opacity 0.3s ease'
+      }}
+    >
+      {/* Center dot */}
+      <circle 
+        cx="12" 
+        cy="12" 
+        r="3" 
+        fill={isActive ? "#4CAF50" : "#666"}
+        style={{
+          animation: isActive ? 'networkPulse 1.5s infinite' : 'none'
+        }}
+      />
+      {/* First wave */}
+      <circle 
+        cx="12" 
+        cy="12" 
+        r="6" 
+        stroke={isActive ? "#4CAF50" : "#666"}
+        strokeWidth="2"
+        fill="none"
+        style={{
+          animation: isActive ? 'networkPulse 1.5s infinite 0.2s' : 'none',
+          opacity: isActive ? 0.8 : 0.3
+        }}
+      />
+      {/* Second wave */}
+      <circle 
+        cx="12" 
+        cy="12" 
+        r="9" 
+        stroke={isActive ? "#4CAF50" : "#666"}
+        strokeWidth="2"
+        fill="none"
+        style={{
+          animation: isActive ? 'networkPulse 1.5s infinite 0.4s' : 'none',
+          opacity: isActive ? 0.6 : 0.2
+        }}
+      />
+      {/* Third wave */}
+      <circle 
+        cx="12" 
+        cy="12" 
+        r="12" 
+        stroke={isActive ? "#4CAF50" : "#666"}
+        strokeWidth="2"
+        fill="none"
+        style={{
+          animation: isActive ? 'networkPulse 1.5s infinite 0.6s' : 'none',
+          opacity: isActive ? 0.4 : 0.1
+        }}
+      />
+    </svg>
+  );
+
   return (
-    <div className="video-container">
+    <div className="video-container" style={{ position: 'relative' }}>
       <video
-        ref={ref}
+        ref={videoRef}
         autoPlay
         playsInline
-        muted={false}
+        muted={true} // Mute video element to prevent echo
         style={{
           width: '100%',
           height: '100%',
@@ -865,7 +1243,62 @@ function Video({ peer, userName }) {
           display: 'block'
         }}
       />
-      <div className="video-name">{userName} {hasStream ? '🟢' : '🔴'}</div>
+      {/* Separate audio element for better audio handling */}
+      <audio
+        ref={audioRef}
+        autoPlay
+        playsInline
+        muted={false}
+        style={{ display: 'none' }}
+      />
+      
+      {/* Top-right indicator - show when muted or for debug */}
+      {(isMuted || hasAudio) && (
+        <div 
+          style={{
+            position: 'absolute',
+            top: '10px',
+            right: '10px',
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            borderRadius: '50%',
+            padding: '8px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10,
+            border: isMuted ? '2px solid #f44336' : '2px solid #4CAF50'
+          }}
+        >
+          <div style={{ 
+            fontSize: '16px',
+            color: isMuted ? '#f44336' : '#4CAF50',
+            fontWeight: 'bold'
+          }}>
+            {isMuted ? '🔇' : '🎤'}
+          </div>
+        </div>
+      )}
+      
+      
+      <div className="video-name" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexDirection: 'column', alignItems: 'flex-start' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span>{userName} {hasStream ? '🟢' : '🔴'} {hasAudio ? '🔊' : '🔇'}</span>
+          {/* Network icon for speaking indicator */}
+          {hasAudio && (
+            <NetworkIcon isActive={isSpeaking} />
+          )}
+        </div>
+        {/* Debug info */}
+        {hasAudio && (
+          <div style={{ 
+            fontSize: '10px', 
+            color: '#ccc', 
+            fontFamily: 'monospace'
+          }}>
+            Muted: {isMuted ? 'YES' : 'NO'} | Speaking: {isSpeaking ? 'YES' : 'NO'} | Level: {audioLevel.toFixed(3)}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
