@@ -16,6 +16,19 @@ export default function MeetingRoom() {
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
+
+  // Check if screen is mobile size
+  useEffect(() => {
+    const checkScreenSize = () => {
+      setIsMobile(window.innerWidth <= 768);
+    };
+    
+    checkScreenSize();
+    window.addEventListener('resize', checkScreenSize);
+    
+    return () => window.removeEventListener('resize', checkScreenSize);
+  }, []);
 
   // Generate initials from user name
   const getInitials = (name) => {
@@ -879,13 +892,30 @@ export default function MeetingRoom() {
   }
 
   return (
-    <div className="video-room">
-      <div className="video-header">
+    <div className="video-room" style={{ 
+      height: '100vh', 
+      display: 'flex', 
+      flexDirection: 'column',
+      overflow: 'hidden'
+    }}>
+      <div className="video-header" style={{ 
+        padding: '10px 20px',
+        backgroundColor: '#1a1a1a',
+        borderBottom: '1px solid #333'
+      }}>
         <h2>{meeting?.title || 'Meeting Room'}</h2>
         <span>Meeting ID: {meetingId}</span>
       </div>
 
-      <div className="video-grid">
+      <div className="video-grid" style={{ 
+        display: 'grid', 
+        gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', 
+        gridTemplateRows: isMobile ? '1fr 1fr' : '1fr 1fr',
+        gap: '10px',
+        height: 'calc(100vh - 150px)',
+        minHeight: '400px',
+        maxHeight: 'calc(100vh - 120px)'
+      }}>
         {/* Local user video */}
         <div className="video-container" style={{ position: 'relative' }}>
           {/* Video element */}
@@ -939,21 +969,59 @@ export default function MeetingRoom() {
           <div className="video-name">{user?.name} (You)</div>
         </div>
 
-        {/* Remote users videos */}
-        {peers.map((peer) => (
+        {/* Remote users videos - desktop only, show only if users exist */}
+        {!isMobile && peers.slice(0, Math.min(3, peers.length)).map((peer) => (
           <Video 
             key={peer.peerID} 
             peer={peer.peer} 
             userName={peer.userName} 
             userId={peer.userId}
             isMuted={peer.isMuted || false}
-            videoEnabled={peer.videoEnabled !== false} // Default to true if not set
+            videoEnabled={peer.videoEnabled !== false}
             currentUserId={user?.id}
           />
         ))}
+
+        {/* Additional users indicator - only show if there are more users than displayed */}
+        {peers.length > (isMobile ? 0 : 3) && (
+          <div className="video-container" style={{ 
+            position: 'relative',
+            backgroundColor: '#333',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: '8px'
+          }}>
+            <div style={{
+              fontSize: '48px',
+              fontWeight: 'bold',
+              color: 'white',
+              textShadow: '2px 2px 4px rgba(0,0,0,0.5)'
+            }}>
+              +{isMobile ? peers.length : peers.length - 3}
+            </div>
+            <div className="video-name" style={{ 
+              position: 'absolute',
+              bottom: '10px',
+              left: '10px',
+              color: 'white',
+              fontSize: '14px'
+            }}>
+              More users
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="video-controls">
+      <div className="video-controls" style={{
+        padding: '15px',
+        backgroundColor: '#1a1a1a',
+        borderTop: '1px solid #333',
+        display: 'flex',
+        justifyContent: 'center',
+        gap: '15px',
+        flexShrink: 0
+      }}>
         <button
           className={`control-btn ${audioEnabled ? 'active' : ''}`}
           onClick={toggleAudio}
