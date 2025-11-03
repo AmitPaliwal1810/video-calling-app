@@ -1269,168 +1269,287 @@ export default function MeetingRoom() {
         <span>Meeting ID: {meetingId}</span>
       </div>
 
-      <div className="video-grid" style={{ 
-        display: 'grid', 
-        gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', 
-        gridTemplateRows: isMobile ? '1fr 1fr' : '1fr 1fr',
-        gap: '10px',
-        height: 'calc(100vh - 150px)',
-        minHeight: '400px',
-        maxHeight: 'calc(100vh - 120px)'
-      }}>
-        {/* Local user video - shows screen share when sharing, camera when not */}
-        <div className="video-container" style={{ position: 'relative' }}>
-            {/* Video element - shows screen share or camera */}
-            <video
-              ref={userVideoRef}
-              autoPlay
-              playsInline
-              muted
-              style={{ 
-                width: '100%', 
-                height: '100%',
-                display: videoEnabled ? 'block' : 'none'
-              }}
-            />
-            
-            {/* Avatar when video is off */}
-            {!videoEnabled && (
+      {(() => {
+        // Calculate total users (local user + remote peers)
+        const totalUsers = 1 + peers.length;
+        
+        // Calculate grid layout based on user count and screen size
+        let gridColumns, gridRows, visibleVideos, showMoreIndicator;
+        
+        if (isMobile) {
+          // Mobile view
+          if (totalUsers === 1) {
+            // Single user: full screen
+            gridColumns = '1fr';
+            gridRows = '1fr';
+            visibleVideos = 1;
+            showMoreIndicator = false;
+          } else if (totalUsers === 2) {
+            // Two users: 2 rows, 1 column
+            gridColumns = '1fr';
+            gridRows = '1fr 1fr';
+            visibleVideos = 2;
+            showMoreIndicator = false;
+          } else {
+            // 3+ users: 2 rows, 1 column (first cell = one random user, second cell = +N indicator)
+            gridColumns = '1fr';
+            gridRows = '1fr 1fr';
+            visibleVideos = 1; // Show one random user
+            showMoreIndicator = true;
+          }
+        } else {
+          // Desktop view
+          if (totalUsers === 1) {
+            // Single user: full screen
+            gridColumns = '1fr';
+            gridRows = '1fr';
+            visibleVideos = 1;
+            showMoreIndicator = false;
+          } else if (totalUsers === 2) {
+            // Two users: 1 row, 2 columns
+            gridColumns = '1fr 1fr';
+            gridRows = '1fr';
+            visibleVideos = 2;
+            showMoreIndicator = false;
+          } else if (totalUsers === 3) {
+            // Three users: 2 rows, 2 columns
+            gridColumns = '1fr 1fr';
+            gridRows = '1fr 1fr';
+            visibleVideos = 3;
+            showMoreIndicator = false;
+          } else {
+            // 4+ users: 2 rows, 2 columns (last cell shows +N indicator)
+            gridColumns = '1fr 1fr';
+            gridRows = '1fr 1fr';
+            visibleVideos = 3; // Show 3 users, last cell is indicator
+            showMoreIndicator = true;
+          }
+        }
+
+        // Prepare all users for display (local user + peers)
+        const allUsers = [
+          { 
+            id: user?.id, 
+            name: user?.name, 
+            isLocal: true,
+            peer: null,
+            peerID: null,
+            userName: user?.name,
+            userId: user?.id,
+            isMuted: !audioEnabled,
+            videoEnabled: videoEnabled
+          },
+          ...peers.map(peer => ({
+            ...peer,
+            isLocal: false
+          }))
+        ];
+
+        // For mobile 3+ users, show one user (default to local user for consistency)
+        // For other cases, show first N users
+        const usersToShow = isMobile && totalUsers >= 3
+          ? allUsers.slice(0, 1) // Show first user (local user)
+          : allUsers.slice(0, visibleVideos);
+
+        // Calculate remaining users
+        // For mobile 3+: remaining = totalUsers - 1 (since we show 1 user)
+        // For desktop 4+: remaining = totalUsers - 3 (since we show 3 users)
+        const remainingUsers = totalUsers - usersToShow.length;
+        
+        // When there are more than 2 people, maintain 16:9 aspect ratio
+        const shouldMaintainAspectRatio = totalUsers > 2;
+
+        return (
+          <div className="video-grid" style={{ 
+            display: 'grid', 
+            gridTemplateColumns: gridColumns,
+            gridTemplateRows: gridRows,
+            gap: '10px',
+            height: 'calc(100vh - 150px)',
+            minHeight: '400px',
+            maxHeight: 'calc(100vh - 120px)'
+          }}>
+            {/* Render visible users */}
+            {usersToShow.map((userItem, index) => {
+              if (userItem.isLocal) {
+                // Local user video
+                return (
+                  <div 
+                    key="local-user"
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: '#000',
+                      position: 'relative'
+                    }}
+                  >
+                    {/* Outer box container with 16:9 aspect ratio */}
+                    <div 
+                      className="video-box" 
+                      style={{ 
+                        position: 'relative',
+                        width: '100%',
+                        height: shouldMaintainAspectRatio ? 'auto' : '100%',
+                        maxHeight: shouldMaintainAspectRatio ? '100%' : 'none',
+                        aspectRatio: shouldMaintainAspectRatio ? '16/9' : 'auto',
+                        backgroundColor: '#000'
+                      }}
+                    >
+                      {/* Inner video container */}
+                      <div 
+                        className="video-container" 
+                        style={{ 
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          height: '100%',
+                          overflow: 'hidden',
+                          backgroundColor: '#000',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center'
+                        }}
+                      >
+                        <video
+                          ref={userVideoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          style={{ 
+                            width: '100%',
+                            height: '100%',
+                            display: videoEnabled ? 'block' : 'none',
+                            objectFit: shouldMaintainAspectRatio ? 'contain' : 'cover',
+                            backgroundColor: '#000'
+                          }}
+                        />
+                        
+                        {!videoEnabled && (
+                          <div 
+                            style={{
+                              position: 'absolute',
+                              top: 0,
+                              left: 0,
+                              width: '100%',
+                              height: '100%',
+                              backgroundColor: getUserColor(user?.name),
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center'
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: '120px',
+                                height: '120px',
+                                borderRadius: '50%',
+                                backgroundColor: 'white',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontSize: '48px',
+                                fontWeight: 'bold',
+                                color: '#333',
+                                textShadow: '1px 1px 2px rgba(0,0,0,0.1)',
+                                border: '3px solid #333',
+                                boxShadow: '0 4px 8px rgba(0,0,0,0.2)'
+                              }}
+                            >
+                              {getInitials(user?.name)}
+                            </div>
+                          </div>
+                        )}
+                        
+                        <div className="video-name">{user?.name} (You)</div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              } else {
+                // Remote user video
+                return (
+                  <Video 
+                    key={userItem.peerID} 
+                    peer={userItem.peer} 
+                    userName={userItem.userName} 
+                    userId={userItem.userId}
+                    isMuted={userItem.isMuted || false}
+                    videoEnabled={userItem.videoEnabled !== false}
+                    currentUserId={user?.id}
+                    maintainAspectRatio={shouldMaintainAspectRatio}
+                  />
+                );
+              }
+            })}
+
+            {/* Show "+N" indicator for remaining users */}
+            {showMoreIndicator && remainingUsers > 0 && (
               <div 
                 style={{
-                  width: '100%',
-                  height: '100%',
-                  backgroundColor: getUserColor(user?.name),
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  position: 'relative'
+                  width: '100%',
+                  height: '100%'
                 }}
               >
-                <div
-                  style={{
-                    width: '120px',
-                    height: '120px',
-                    borderRadius: '50%',
-                    backgroundColor: 'white',
+                {/* Outer box container with 16:9 aspect ratio */}
+                <div 
+                  className="video-box" 
+                  style={{ 
+                    position: 'relative',
+                    aspectRatio: shouldMaintainAspectRatio ? '16/9' : 'auto',
+                    width: shouldMaintainAspectRatio ? '100%' : '100%',
+                    height: shouldMaintainAspectRatio ? 'auto' : '100%',
+                    maxWidth: '100%',
+                    maxHeight: '100%',
+                    backgroundColor: '#333',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    fontSize: '48px',
-                    fontWeight: 'bold',
-                    color: '#333',
-                    textShadow: '1px 1px 2px rgba(0,0,0,0.1)',
-                    border: '3px solid #333',
-                    boxShadow: '0 4px 8px rgba(0,0,0,0.2)'
+                    borderRadius: '8px'
                   }}
                 >
-                  {getInitials(user?.name)}
+                  {/* Inner container */}
+                  <div 
+                    className="video-container" 
+                    style={{ 
+                      position: 'relative',
+                      width: '100%',
+                      height: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center'
+                    }}
+                  >
+                    <div style={{
+                      fontSize: '48px',
+                      fontWeight: 'bold',
+                      color: 'white',
+                      textShadow: '2px 2px 4px rgba(0,0,0,0.5)'
+                    }}>
+                      +{remainingUsers}
+                    </div>
+                    <div className="video-name" style={{ 
+                      position: 'absolute',
+                      bottom: '10px',
+                      left: '10px',
+                      color: 'white',
+                      fontSize: '14px'
+                    }}>
+                      More users
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
-            
-            <div className="video-name">{user?.name} (You)</div>
           </div>
-
-          {/* Remote users videos - adjust based on screen sharing */}
-          {(() => {
-            const hasScreenShare = screenSharing || screenSharePeers.length > 0;
-            const maxRemoteUsers = isMobile ? (hasScreenShare ? 0 : 1) : (hasScreenShare ? 2 : 3);
-            const visiblePeers = peers.slice(0, Math.min(maxRemoteUsers, peers.length));
-            
-            return !isMobile && visiblePeers.map((peer) => (
-              <Video 
-                key={peer.peerID} 
-                peer={peer.peer} 
-                userName={peer.userName} 
-                userId={peer.userId}
-                isMuted={peer.isMuted || false}
-                videoEnabled={peer.videoEnabled !== false}
-                currentUserId={user?.id}
-              />
-            ));
-          })()}
-
-          {/* User initials grid when screen sharing (reverse approach) - show for ALL users */}
-          {screenSharingUser && (
-            <div className="video-container" style={{ 
-              position: 'relative',
-              backgroundColor: getUserColor(screenSharingUser.userName),
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '8px'
-            }}>
-              <div 
-                style={{
-                  width: '120px',
-                  height: '120px',
-                  borderRadius: '50%',
-                  backgroundColor: 'white',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '3px solid #333',
-                  boxShadow: '0 4px 8px rgba(0,0,0,0.3)'
-                }}
-              >
-                <span style={{
-                  fontSize: '48px',
-                  fontWeight: 'bold',
-                  color: '#333'
-                }}>
-                  {getInitials(screenSharingUser.userName)}
-                </span>
-              </div>
-              <div className="video-name" style={{ 
-                position: 'absolute',
-                bottom: '10px',
-                left: '10px',
-                color: 'white',
-                fontSize: '14px',
-                fontWeight: 'bold',
-                textShadow: '1px 1px 2px rgba(0,0,0,0.8)'
-              }}>
-                {screenSharingUser.userName} {screenSharingUser.userId === user?.id ? '(You)' : ''}
-              </div>
-            </div>
-          )}
-
-          {/* Additional users indicator - adjust based on screen sharing */}
-          {(() => {
-            const hasScreenShare = screenSharing || screenSharePeers.length > 0;
-            const maxRemoteUsers = isMobile ? (hasScreenShare ? 0 : 1) : (hasScreenShare ? 2 : 3);
-            const shouldShowMore = peers.length > maxRemoteUsers;
-            
-            return shouldShowMore && (
-              <div className="video-container" style={{ 
-                position: 'relative',
-                backgroundColor: '#333',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '8px'
-              }}>
-                <div style={{
-                  fontSize: '48px',
-                  fontWeight: 'bold',
-                  color: 'white',
-                  textShadow: '2px 2px 4px rgba(0,0,0,0.5)'
-                }}>
-                  +{peers.length - maxRemoteUsers}
-                </div>
-                <div className="video-name" style={{ 
-                  position: 'absolute',
-                  bottom: '10px',
-                  left: '10px',
-                  color: 'white',
-                  fontSize: '14px'
-                }}>
-                  More users
-                </div>
-              </div>
-            );
-          })()}
-      </div>
+        );
+      })()}
 
       <div className="video-controls" style={{
         padding: '15px',
@@ -1595,7 +1714,7 @@ function ScreenShare({ userName, userId, isLocal = false, stream = null, peer = 
   );
 }
 
-function Video({ peer, userName, userId, isMuted, videoEnabled, currentUserId }) {
+function Video({ peer, userName, userId, isMuted, videoEnabled, currentUserId, maintainAspectRatio = false }) {
   const videoRef = useRef();
   const audioRef = useRef();
   const audioContextRef = useRef();
@@ -1973,112 +2092,153 @@ function Video({ peer, userName, userId, isMuted, videoEnabled, currentUserId })
   );
 
   return (
-    <div className="video-container" style={{ position: 'relative' }}>
-      {/* Video element */}
-      <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        muted={true} // Mute video element to prevent echo
-        style={{
+    <div 
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#000',
+        position: 'relative'
+      }}
+    >
+      {/* Outer box container with 16:9 aspect ratio */}
+      <div 
+        className="video-box" 
+        style={{ 
+          position: 'relative',
           width: '100%',
-          height: '100%',
-          objectFit: 'cover',
-          backgroundColor: '#000',
-          display: videoEnabled ? 'block' : 'none'
+          height: maintainAspectRatio ? 'auto' : '100%',
+          maxHeight: maintainAspectRatio ? '100%' : 'none',
+          aspectRatio: maintainAspectRatio ? '16/9' : 'auto',
+          backgroundColor: '#000'
         }}
-      />
-      
-      {/* Avatar when video is off */}
-      {!videoEnabled && (
+      >
+        {/* Inner video container */}
         <div 
-          style={{
+          className="video-container" 
+          style={{ 
+            position: 'absolute',
+            top: 0,
+            left: 0,
             width: '100%',
             height: '100%',
-            backgroundColor: getUserColor(userName),
+            overflow: 'hidden',
+            backgroundColor: '#000',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
-            position: 'relative'
+            justifyContent: 'center'
           }}
         >
-          <div
+          {/* Video element */}
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted={true} // Mute video element to prevent echo
             style={{
-              width: '120px',
-              height: '120px',
-              borderRadius: '50%',
-              backgroundColor: 'white',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '48px',
-              fontWeight: 'bold',
-              color: '#333',
-              textShadow: '1px 1px 2px rgba(0,0,0,0.1)',
-              border: '3px solid #333',
-              boxShadow: '0 4px 8px rgba(0,0,0,0.2)'
+              width: '100%',
+              height: '100%',
+              objectFit: maintainAspectRatio ? 'contain' : 'cover',
+              backgroundColor: '#000',
+              display: videoEnabled ? 'block' : 'none'
             }}
-          >
-            {getInitials(userName)}
-          </div>
-        </div>
-      )}
-      
-      {/* Separate audio element for better audio handling */}
-      <audio
-        ref={audioRef}
-        autoPlay
-        playsInline
-        muted={false}
-        style={{ display: 'none' }}
-      />
-      
-      {/* Top-right indicator - show when muted or for debug */}
-      {(isMuted || hasAudio) && (
-        <div 
-          style={{
-            position: 'absolute',
-            top: '10px',
-            right: '10px',
-            backgroundColor: 'rgba(0, 0, 0, 0.8)',
-            borderRadius: '50%',
-            padding: '8px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10,
-            border: isMuted ? '2px solid #f44336' : '2px solid #4CAF50'
-          }}
-        >
-          <div style={{ 
-            fontSize: '16px',
-            color: isMuted ? '#f44336' : '#4CAF50',
-            fontWeight: 'bold'
-          }}>
-            {isMuted ? '🔇' : '🎤'}
-          </div>
-        </div>
-      )}
-      
-      
-      <div className="video-name" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexDirection: 'column', alignItems: 'flex-start' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span>{userName} {hasStream ? '🟢' : '🔴'} {hasAudio ? '🔊' : '🔇'}</span>
-          {/* Network icon for speaking indicator */}
-          {hasAudio && (
-            <NetworkIcon isActive={isSpeaking} />
+          />
+          
+          {/* Avatar when video is off */}
+          {!videoEnabled && (
+            <div 
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: '100%',
+                backgroundColor: getUserColor(userName),
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <div
+                style={{
+                  width: '120px',
+                  height: '120px',
+                  borderRadius: '50%',
+                  backgroundColor: 'white',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '48px',
+                  fontWeight: 'bold',
+                  color: '#333',
+                  textShadow: '1px 1px 2px rgba(0,0,0,0.1)',
+                  border: '3px solid #333',
+                  boxShadow: '0 4px 8px rgba(0,0,0,0.2)'
+                }}
+              >
+                {getInitials(userName)}
+              </div>
+            </div>
           )}
-        </div>
-        {/* Debug info */}
-        {hasAudio && (
-          <div style={{ 
-            fontSize: '10px', 
-            color: '#ccc', 
-            fontFamily: 'monospace'
-          }}>
-            Muted: {isMuted ? 'YES' : 'NO'} | Speaking: {isSpeaking ? 'YES' : 'NO'} | Level: {audioLevel.toFixed(3)}
+          
+          {/* Separate audio element for better audio handling */}
+          <audio
+            ref={audioRef}
+            autoPlay
+            playsInline
+            muted={false}
+            style={{ display: 'none' }}
+          />
+          
+          {/* Top-right indicator - show when muted or for debug */}
+          {(isMuted || hasAudio) && (
+            <div 
+              style={{
+                position: 'absolute',
+                top: '10px',
+                right: '10px',
+                backgroundColor: 'rgba(0, 0, 0, 0.8)',
+                borderRadius: '50%',
+                padding: '8px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 10,
+                border: isMuted ? '2px solid #f44336' : '2px solid #4CAF50'
+              }}
+            >
+              <div style={{ 
+                fontSize: '16px',
+                color: isMuted ? '#f44336' : '#4CAF50',
+                fontWeight: 'bold'
+              }}>
+                {isMuted ? '🔇' : '🎤'}
+              </div>
+            </div>
+          )}
+          
+          <div className="video-name" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexDirection: 'column', alignItems: 'flex-start' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span>{userName} {hasStream ? '🟢' : '🔴'} {hasAudio ? '🔊' : '🔇'}</span>
+              {/* Network icon for speaking indicator */}
+              {hasAudio && (
+                <NetworkIcon isActive={isSpeaking} />
+              )}
+            </div>
+            {/* Debug info */}
+            {hasAudio && (
+              <div style={{ 
+                fontSize: '10px', 
+                color: '#ccc', 
+                fontFamily: 'monospace'
+              }}>
+                Muted: {isMuted ? 'YES' : 'NO'} | Speaking: {isSpeaking ? 'YES' : 'NO'} | Level: {audioLevel.toFixed(3)}
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
